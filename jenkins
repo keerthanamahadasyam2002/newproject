@@ -1,0 +1,93 @@
+pipeline {
+    agent any
+
+    stages {
+        stage('Clone') {
+            steps {
+                git branch: 'main', url: 'https://github.com/keerthanamahadasyam2002/newproject.git'
+            }
+        }
+
+        stage('Build') {
+            steps {
+                sh '''
+                    echo "Installing Django (user mode)..."
+                    python3 -m pip install --upgrade --user pip
+                    python3 -m pip install --user django
+                    export PATH="$HOME/.local/bin:$PATH"
+                    which django-admin
+                '''
+            }
+        }
+
+        stage('Test') {
+            steps {
+                sh '''
+                    export PATH="$HOME/.local/bin:$PATH"
+                    python3 manage.py test
+                '''
+            }
+        }
+
+        stage('Deploy to EC2') {
+            steps {
+                sshagent (credentials: ['2c007a4a-d4b8-4a93-bce4-ed7a39be03d7']) {
+                    sh '''
+                    ssh -o StrictHostKeyChecking=no ubuntu@13.234.204.120 '
+                        set -e
+
+                        echo "=== Installing dependencies ==="
+                        sudo apt-get update
+                        sudo apt-get install -y python3-pip python3-venv
+
+                        echo "=== Cloning or updating repo ==="
+                        if [ ! -d "/home/ubuntu/newproject" ]; then
+                            git clone https://github.com/keerthanamahadasyam2002/newproject.git /home/ubuntu/newproject
+                        fi
+
+                        cd /home/ubuntu/newproject
+                        git config --global --add safe.directory /home/ubuntu/newproject
+                        git checkout main
+                        git pull origin main
+
+                        echo "=== Setting up virtual environment ==="
+                        if [ ! -d "venv" ]; then
+                            python3 -m venv venv
+                        fi
+                        source venv/bin/activate
+
+                        echo "=== Installing Django ==="
+                        pip install --upgrade pip
+                        pip install django
+
+                        echo "=== Running migrations ==="
+                        python manage.py makemigrations
+                        python manage.py migrate
+
+                        echo "=== Creating superuser if needed ==="
+                        cat > create_superuser.py <<PYEND
+from django.contrib.auth import get_user_model
+User = get_user_model()
+if not User.objects.filter(username="keerthana@gmail.com").exists():
+    User.objects.create_superuser("keerthana@gmail.com", "keerthana@gmail.com", "securepass")
+PYEND
+                        python manage.py shell < create_superuser.py
+                        rm create_superuser.py
+
+                        echo "=== Starting Django server ==="
+                        nohup python3 manage.py runserver 0.0.0.0:8000 > server.log 2>&1 &
+
+                        echo "=== Done. Visit http://13.234.204.120:8000/todos ==="
+                    '
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            echo 'Pipeline completed.'
+        }
+    }
+}
